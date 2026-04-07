@@ -1,0 +1,224 @@
+import torch
+import torchvision.transforms as transforms
+import torchvision.datasets as datasets
+from torchvision.utils import make_grid
+import matplotlib.pyplot as plt
+import numpy as np
+from PIL import Image, ImageFilter, ImageEnhance
+import random
+import torchvision.transforms.functional as TF
+
+
+# ???????? CIFAR-10 ???????????
+def load_cifar_images(num_images=5):
+    transform_raw = transforms.ToTensor()
+    dataset = datasets.CIFAR10(root='./data', train=True,
+                               download=True, transform=transform_raw)
+
+    class_names = ['plane', 'car', 'bird', 'cat', 'deer', 'dog', 'frog', 'horse', 'ship', 'truck']
+    images = []
+    labels = []
+
+    for class_idx in range(num_images):
+        for img, label in dataset:
+            if label == class_idx:
+                images.append(img)
+                labels.append(class_names[class_idx])
+                break
+
+    return images, labels
+
+
+# ????????? ??????????? (??????????? ?? Transform)
+class RandomGaussianBlur(transforms.Transform):
+    """????????? ???????? ????????"""
+
+    def __init__(self, kernel_size_range=(3, 7), p=0.5):
+        super().__init__()
+        self.kernel_size_range = kernel_size_range
+        self.p = p
+
+    def __call__(self, img):
+        if random.random() < self.p:
+            img_pil = TF.to_pil_image(img)
+            kernel_size = random.choice(range(*self.kernel_size_range), 2)
+            if kernel_size[0] % 2 == 0: kernel_size[0] += 1
+            if kernel_size[1] % 2 == 0: kernel_size[1] += 1
+            blurred = img_pil.filter(ImageFilter.GaussianBlur(radius=kernel_size[0] / 6.0))
+            return TF.to_tensor(blurred)
+        return img
+
+
+class RandomPerspectiveWarp(transforms.Transform):
+    """????????? ????????????? ??????????"""
+
+    def __init__(self, distortion_scale=0.15, p=0.5):
+        super().__init__()
+        self.distortion_scale = distortion_scale
+        self.p = p
+
+    def __call__(self, img):
+        if random.random() < self.p:
+            img_pil = TF.to_pil_image(img)
+            # ????????? ???? ?????????
+            startpoints, endpoints = TF.perspective.get_params(
+                img_pil.size, self.distortion_scale, random.random() > 0.5)
+            warped = img_pil.transform(img_pil.size, Image.QUAD,
+                                       startpoints + endpoints)
+            return TF.to_tensor(warped)
+        return img
+
+
+class RandomBrightnessContrast(transforms.Transform):
+    """????????? ??????? + ????????????? (?????-?????????)"""
+
+    def __init__(self, brightness_factor=(0.7, 1.3), contrast_factor=(0.7, 1.3), p=0.5):
+        super().__init__()
+        self.brightness_factor = brightness_factor
+        self.contrast_factor = contrast_factor
+        self.p = p
+
+    def __call__(self, img):
+        if random.random() < self.p:
+            img_pil = TF.to_pil_image(img)
+
+            # ???????
+            brightness_factor = random.uniform(*self.brightness_factor)
+            enhancer = ImageEnhance.Brightness(img_pil)
+            img_pil = enhancer.enhance(brightness_factor)
+
+            # ?????????????
+            contrast_factor = random.uniform(*self.contrast_factor)
+            enhancer = ImageEnhance.Contrast(img_pil)
+            img_pil = enhancer.enhance(contrast_factor)
+
+            return TF.to_tensor(img_pil)
+        return img
+
+
+class RandomElasticTransform(transforms.Transform):
+    """?????????? ?????????? (???????? ?????????? ?????????)"""
+
+    def __init__(self, alpha=20, sigma=4, p=0.3):
+        super().__init__()
+        self.alpha = alpha
+        self.sigma = sigma
+        self.p = p
+
+    def __call__(self, img):
+        if random.random() < self.p:
+            img_pil = TF.to_pil_image(img)
+            width, height = img_pil.size
+
+            # ??????? ????????? ???? ????????
+            x, y = np.meshgrid(np.arange(width), np.arange(height))
+            dx = np.random.normal(0, self.alpha, (height, width)).astype(np.float32)
+            dy = np.random.normal(0, self.alpha, (height, width)).astype(np.float32)
+
+            # ????????? ???? ????????
+            from scipy.ndimage import gaussian_filter
+            dx = gaussian_filter(dx, sigma=self.sigma)
+            dy = gaussian_filter(dy, sigma=self.sigma)
+
+            # ????????? ??????????
+            x_new = (x + dx).astype(np.float32)
+            y_new = (y + dy).astype(np.float32)
+
+            warped = img_pil.transform(img_pil.size, Image.MESH,
+                                       np.stack([y_new, x_new], axis=-1))
+            return TF.to_tensor(warped)
+        return img
+
+
+# ??????? ??????????? ??? ????????? (?? torchvision)
+def get_standard_augmentations():
+    return {
+        'ColorJitter': transforms.ColorJitter(brightness=0.4, contrast=0.4, saturation=0.4, hue=0.2),
+        'GaussianBlur_std': transforms.GaussianBlur(kernel_size=5, sigma=(0.1, 2.0)),
+        'RandomPerspective_std': transforms.RandomPerspective(distortion_scale=0.3, p=1.0)
+    }
+
+
+# ????????????
+def visualize_custom_vs_standard():
+    images, labels = load_cifar_images(4)
+
+    # ????????? ???????????
+    custom_augs = {
+        'CustomBlur': RandomGaussianBlur(kernel_size_range=(3, 9), p=1.0),
+        'CustomPerspective': RandomPerspectiveWarp(distortion_scale=0.2, p=1.0),
+        'CustomBrightCont': RandomBrightnessContrast(brightness_factor=(0.6, 1.4), p=1.0),
+        'CustomElastic': RandomElasticTransform(alpha=30, sigma=5, p=1.0)
+    }
+
+    # ??????????? ??? ?????????
+    std_augs = get_standard_augmentations()
+
+    fig = plt.figure(figsize=(24, 16))
+
+    for img_idx, (image, label) in enumerate(zip(images, labels)):
+        # ????????
+        plt.subplot(5, 10, img_idx * 10 + 1)
+        img_np = image.permute(1, 2, 0).numpy()
+        img_np = np.clip(img_np, 0, 1)
+        plt.imshow(img_np)
+        plt.title(f'{label}\nOriginal', fontsize=11, fontweight='bold')
+        plt.axis('off')
+
+        # ????????? ???????????
+        col = 2
+        for name, aug in custom_augs.items():
+            aug_img = aug(image)
+            plt.subplot(5, 10, img_idx * 10 + col)
+            img_np = aug_img.permute(1, 2, 0).numpy()
+            img_np = np.clip(img_np, 0, 1)
+            plt.imshow(img_np)
+            plt.title(f'{name}', fontsize=10)
+            plt.axis('off')
+            col += 1
+
+        # ??????????? (??? ?????????)
+        col = 7
+        for name, aug in std_augs.items():
+            aug_img = aug(image)
+            plt.subplot(5, 10, img_idx * 10 + col)
+            img_np = aug_img.permute(1, 2, 0).numpy()
+            img_np = np.clip(img_np, 0, 1)
+            plt.imshow(img_np)
+            plt.title(f'{name}', fontsize=10)
+            plt.axis('off')
+            col += 1
+
+    plt.suptitle('????????? vs ??????????? ??????????? (CIFAR-10)', fontsize=18)
+    plt.tight_layout()
+    plt.show()
+
+
+# ?????????? ? ?????????
+def compare_augmentation_stats():
+    print("=== ????????? ????????? ? ??????????? ??????????? ===")
+    print("\n????????? ???????????:")
+    print("1. RandomGaussianBlur:")
+    print("   - kernel_size: ????????? (3-9)")
+    print("   - ???????? ??????? ????? kernel/6")
+    print("2. RandomPerspectiveWarp:")
+    print("   - distortion_scale: 0.15-0.25")
+    print("   - ?????? ???????? ?????")
+    print("3. RandomBrightnessContrast:")
+    print("   - brightness: [0.6, 1.4]")
+    print("   - contrast: [0.7, 1.3]")
+    print("   - ?????-????????? ????? PIL Enhance")
+    print("4. RandomElasticTransform:")
+    print("   - alpha=30 (????????? ????????)")
+    print("   - sigma=5 (????????? ????)")
+
+    print("\n???????????? ?????????:")
+    print("- ?????? ???????? ??????????")
+    print("- ?????????? ?????????? (????????? ????????????)")
+    print("- ??????????????? ???????+????????")
+    print("- ????? ?????? ???????????")
+
+
+if __name__ == '__main__':
+    visualize_custom_vs_standard()
+    compare_augmentation_stats()
